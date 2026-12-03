@@ -121,6 +121,7 @@ built-in roles. Useful fixtures: `make_user`, `login`, `admin_client`, `make_ite
 | `test_item_search.py` | Quick and advanced search, including Magic Parameter AND / OR groups |
 | `test_item_stock.py` | Stock figures, low-stock page, report counters, query-count guard |
 | `test_item_tags.py` | Tags through the item form, bulk edit and tag deletion |
+| `test_items_export_csv.py` | Export CSV: selected items, all matches, formula-safe cells, permission-hidden columns |
 | `test_kanban.py` | Card move / duplicate permissions |
 | `test_plugins_backup.py` | Plugin admin pages, restoring a backup |
 | `test_form_uploads.py` | Files sent with the item and project forms: checks, limits, removals, permissions |

@@ -1,0 +1,58 @@
+"""Export CSV from the items list: selected items or every match, formula-safe, permission aware."""
+import csv
+import io
+
+from models import db, Role
+
+
+def _rows(response):
+    assert response.status_code == 200
+    assert response.mimetype == 'text/csv'
+    assert 'attachment' in response.headers['Content-Disposition']
+    return list(csv.reader(io.StringIO(response.get_data(as_text=True).lstrip('﻿'))))
+
+
+def test_export_selected_items(admin_client, make_item):
+    first, _, third = make_item('Alpha', sku='A-1'), make_item('Beta'), make_item('Gamma', sku='G-3')
+    rows = _rows(admin_client.get('/items/export-csv', query_string={'item_ids': f'{first},{third}'}))
+    assert rows[0][0] == 'Name'
+    assert 'SKU' in rows[0]
+    assert sorted(r[0] for r in rows[1:]) == ['Alpha', 'Gamma']
+    assert 'A-1' in [cell for r in rows[1:] for cell in r]
+
+
+def test_export_without_selection_uses_every_page_of_the_filters(admin_client, make_item):
+    for n in range(30):
+        make_item(f'Item {n:02d}')
+    make_item('Resistor 10k')
+    everything = _rows(admin_client.get('/items/export-csv', query_string={'per_page': 5, 'page': 2}))
+    assert len(everything) == 1 + 31
+    filtered = _rows(admin_client.get('/items/export-csv', query_string={'search': 'Resistor'}))
+    assert [r[0] for r in filtered[1:]] == ['Resistor 10k']
+
+
+def test_export_cells_cannot_run_as_formulas(admin_client, make_item):
+    item = make_item('=HYPERLINK("http://evil.example")', sku='+1+1')
+    rows = _rows(admin_client.get('/items/export-csv', query_string={'item_ids': str(item)}))
+    assert rows[1][0].startswith("'=")
+    assert "'+1+1" in rows[1]
+
+
+def test_export_hides_columns_the_user_may_not_view(app, make_user, login, make_item):
+    item = make_item('Capacitor', sku='C-1', price=2.5)
+    with app.app_context():
+        role = Role.query.filter_by(name='Viewer').one()
+        perms = role.get_permissions()
+        perms.setdefault('items', {}).update(view=True, view_price=False, view_info=False)
+        role.set_permissions(perms)
+        db.session.commit()
+    make_user('plain', role='Viewer')
+    rows = _rows(login('plain').get('/items/export-csv', query_string={'item_ids': str(item)}))
+    assert rows[1][0] == 'Capacitor'
+    assert not {'SKU', 'Type/Model', 'Category', 'Location', 'Price/Unit', 'Total Price'} & set(rows[0])
+    assert 'C-1' not in rows[1]
+
+
+def test_export_requires_login(app):
+    response = app.test_client().get('/items/export-csv')
+    assert response.status_code == 302

@@ -682,6 +682,10 @@
             <div class="modal-body">
                 <p class="text-muted mb-3">
                     <i class="bi bi-info-circle"></i> Select items from the list using checkboxes, then choose an operation below.
+                    Selections are kept when you change pages.
+                </p>
+                <p class="mb-3"><strong id="bulkSelectedCount">0</strong> item(s) selected
+                    <button type="button" class="btn btn-link btn-sm p-0 ms-2" onclick="clearItemSelection()">Clear selection</button>
                 </p>
                 
                 <div class="d-grid gap-2">
@@ -705,6 +709,11 @@
                     <button class="btn btn-secondary btn-lg" onclick="openBulkQrPrint()">
                         <i class="bi bi-qr-code"></i> Bulk Print QR
                         <small class="d-block text-muted" style="font-size: 0.8rem;">Print QR stickers for selected items</small>
+                    </button>
+
+                    <button class="btn btn-success btn-lg" onclick="exportItemsCsv()">
+                        <i class="bi bi-filetype-csv"></i> Export CSV
+                        <small class="d-block" style="font-size: 0.8rem;">Download the selected items, or every item matching the filters if none are selected</small>
                     </button>
 
                     <button class="btn btn-info btn-lg" disabled>
@@ -1010,11 +1019,9 @@ function printItemsList() {
     printUrl.searchParams.set('view', viewType);
     
     // Check for selected items
-    const checkedBoxes = document.querySelectorAll('.item-checkbox:checked');
-    if (checkedBoxes.length > 0) {
-        // Get all selected item IDs
-        const selectedIds = Array.from(checkedBoxes).map(cb => cb.value).join(',');
-        printUrl.searchParams.set('item_ids', selectedIds);
+    const selectedIds = selectedItemIds();
+    if (selectedIds.length > 0) {
+        printUrl.searchParams.set('item_ids', selectedIds.join(','));
     }
     // If no items selected or all selected, print all (no item_ids parameter)
     
@@ -1027,15 +1034,69 @@ function clearItemSearch() {
     document.getElementById('itemSearchForm').submit();
 }
 
-// Select all checkbox functionality
+// Selected item ids are kept in sessionStorage so they survive paging and filter changes.
+const SELECTION_KEY = 'itemsSelection';
+function selectedItemIds() {
+    try {
+        const ids = JSON.parse(sessionStorage.getItem(SELECTION_KEY) || '[]');
+        return Array.isArray(ids) ? ids.map(String) : [];
+    } catch (e) { return []; }
+}
+function saveItemSelection(ids) {
+    try { sessionStorage.setItem(SELECTION_KEY, JSON.stringify([...new Set(ids.map(String))])); } catch (e) {}
+    updateSelectionCount();
+}
+function updateSelectionCount() {
+    const el = document.getElementById('bulkSelectedCount');
+    if (el) el.textContent = selectedItemIds().length;
+}
+function setItemSelected(id, selected) {
+    const ids = new Set(selectedItemIds());
+    if (selected) ids.add(String(id)); else ids.delete(String(id));
+    saveItemSelection([...ids]);
+}
+function clearItemSelection() {
+    saveItemSelection([]);
+    document.querySelectorAll('.item-checkbox').forEach(cb => cb.checked = false);
+    const all = document.getElementById('selectAll');
+    if (all) all.checked = false;
+}
+function exportItemsCsv() {
+    const url = new URL('{{ url_for('item.items_export_csv') }}', window.location.origin);
+    new URL(window.location.href).searchParams.forEach((value, key) => {
+        if (key !== 'page' && key !== 'item_ids') url.searchParams.append(key, value);
+    });
+    const ids = selectedItemIds();
+    if (ids.length) url.searchParams.set('item_ids', ids.join(','));
+    bootstrap.Modal.getInstance(document.getElementById('bulkOperationModal'))?.hide();
+    window.location.href = url.toString();
+}
+
+// Restore this page's checkboxes from the saved selection
+(function restoreItemSelection() {
+    const saved = new Set(selectedItemIds());
+    const boxes = document.querySelectorAll('.item-checkbox');
+    boxes.forEach(cb => { cb.checked = saved.has(cb.value); });
+    const all = document.getElementById('selectAll');
+    if (all && boxes.length) all.checked = [...boxes].every(cb => cb.checked);
+    updateSelectionCount();
+})();
+
+// Select all checkbox functionality (this page only)
 document.getElementById('selectAll')?.addEventListener('change', function() {
     const checkboxes = document.querySelectorAll('.item-checkbox');
     checkboxes.forEach(cb => cb.checked = this.checked);
+    const ids = new Set(selectedItemIds());
+    checkboxes.forEach(cb => { if (this.checked) ids.add(cb.value); else ids.delete(cb.value); });
+    saveItemSelection([...ids]);
 });
 
 // Update select all when individual checkboxes change
 document.querySelectorAll('.item-checkbox').forEach(checkbox => {
     checkbox.addEventListener('change', function() {
+        // Table and card views list the same item twice: keep both checkboxes in step
+        document.querySelectorAll('.item-checkbox[value="' + this.value + '"]').forEach(cb => { cb.checked = this.checked; });
+        setItemSelected(this.value, this.checked);
         const allCheckboxes = document.querySelectorAll('.item-checkbox');
         const checkedCount = document.querySelectorAll('.item-checkbox:checked').length;
         document.getElementById('selectAll').checked = checkedCount === allCheckboxes.length;
@@ -1068,14 +1129,14 @@ let _bulkDeleteAttempts = 0;
 const _BULK_DELETE_MAX_ATTEMPTS = 3;
 
 function promptBulkDelete() {
-    const checkedBoxes = document.querySelectorAll('.item-checkbox:checked');
-    if (checkedBoxes.length === 0) {
+    const selectedIds = selectedItemIds();
+    if (selectedIds.length === 0) {
         alert('Please select at least one item to delete.');
         return;
     }
 
     _bulkDeleteAttempts = 0;
-    document.getElementById('deleteCount').textContent = checkedBoxes.length;
+    document.getElementById('deleteCount').textContent = selectedIds.length;
     document.getElementById('confirmPassword').value = '';
     document.getElementById('confirmPassword').classList.remove('is-invalid');
     document.getElementById('passwordError').style.display = 'none';
@@ -1085,9 +1146,10 @@ function promptBulkDelete() {
     // Build item list
     const listEl = document.getElementById('deleteItemList');
     listEl.innerHTML = '';
-    checkedBoxes.forEach(cb => {
-        const row = cb.closest('tr') || cb.closest('.card');
-        const name = row ? (row.querySelector('td:nth-child(2) a, .card-header strong')?.textContent?.trim() || cb.value) : cb.value;
+    selectedIds.forEach(id => {
+        const cb = document.querySelector('.item-checkbox[value="' + id + '"]');
+        const row = cb ? (cb.closest('tr') || cb.closest('.card')) : null;
+        const name = row ? (row.querySelector('td:nth-child(2) a, .card-header strong')?.textContent?.trim() || 'Item #' + id) : 'Item #' + id;
         const li = document.createElement('li');
         li.className = 'list-group-item py-1 px-2';
         const ico = document.createElement('i');
@@ -1106,8 +1168,7 @@ function verifyPasswordAndDelete() {
     const password = document.getElementById('confirmPassword').value;
     if (!password) { alert('Please enter your password.'); return; }
 
-    const checkedBoxes = document.querySelectorAll('.item-checkbox:checked');
-    const itemIds = Array.from(checkedBoxes).map(cb => cb.value);
+    const itemIds = selectedItemIds();
 
     const btn = document.getElementById('verifyDeleteBtn');
     const orig = btn.innerHTML;
@@ -1180,6 +1241,7 @@ function proceedWithBulkDelete(itemIds) {
         if (data.success) {
             // Show success message
             alert(`Successfully deleted ${data.deleted_count} item(s).`);
+            saveItemSelection([]);
             
             // Reload the page to refresh the list
             window.location.reload();
@@ -1265,7 +1327,7 @@ document.addEventListener('DOMContentLoaded', function() {
 const beRacksData = {{ racks_data_bulk | tojson | safe }};
 
 function openBulkEditModal() {
-    const checked = document.querySelectorAll('.item-checkbox:checked');
+    const checked = selectedItemIds();
     if (checked.length === 0) {
         alert('Please select at least one item to edit.');
         return;
@@ -1615,20 +1677,19 @@ function beGenerateDrawerGrid(rows, cols, rackId) {
 }
 
 function openBulkQrPrint() {
-    const checked = document.querySelectorAll('.item-checkbox:checked');
+    const checked = selectedItemIds();
     if (checked.length === 0) {
         alert('Please select at least one item to print QR stickers for.');
         return;
     }
-    const itemIds = Array.from(checked).map(cb => cb.value).join(',');
+    const itemIds = checked.join(',');
     bootstrap.Modal.getInstance(document.getElementById('bulkOperationModal'))?.hide();
     window.open('{{ url_for("item.items_bulk_qr_sticker") }}?item_ids=' + itemIds, '_blank');
 }
 
 function submitBulkEdit() {
-    const checked = document.querySelectorAll('.item-checkbox:checked');
-    if (checked.length === 0) { alert('No items selected.'); return; }
-    const itemIds = Array.from(checked).map(cb => cb.value);
+    const itemIds = selectedItemIds();
+    if (itemIds.length === 0) { alert('No items selected.'); return; }
 
     const payload = { item_ids: itemIds };
 

@@ -1,7 +1,7 @@
 """
 Item Routes Blueprint
 """
-from flask import Blueprint, render_template, redirect, url_for, flash, request, jsonify, send_file, abort, current_app
+from flask import Blueprint, render_template, redirect, url_for, flash, request, jsonify, send_file, abort, current_app, Response
 from flask_login import login_required, current_user, login_user, logout_user
 from models import db, User, Category, Item, Attachment, Rack, Footprint, Tag, Setting, Location, AuditLog, StickerTemplate, SharedFile
 from forms import (LoginForm, RegistrationForm, CategoryForm, ItemAddForm, ItemEditForm, AttachmentForm, 
@@ -10,7 +10,7 @@ from helpers import (is_safe_url, format_currency, is_safe_file_path, parse_item
                      dump_item_urls, ITEM_URLS_MAX_LENGTH)
 from utils import save_file, log_audit, admin_required, permission_required, item_permission_required, format_file_size, allowed_file, get_item_edit_permissions
 from item_search import (parse_item_filters, paginate_items, describe_filters,
-                         has_advanced_filters, magic_parameter_catalog)
+                         has_advanced_filters, magic_parameter_catalog, find_items)
 from item_stock import stock_for_items, stock_summary
 from uploads import item_rules, select_uploads, describe_rejections, remove_stored_file
 from qr_utils import get_item_data, render_template_to_svg, generate_single_sticker_pdf, generate_batch_stickers_pdf, generate_table_sticker_pdf
@@ -19,6 +19,8 @@ from werkzeug.utils import secure_filename
 from datetime import datetime, timezone
 from urllib.parse import urlparse, urljoin
 import os
+import io
+import csv
 import json
 import re
 import secrets
@@ -1538,6 +1540,83 @@ def items_print():
                          can_view_info=current_user.has_permission('items', 'view_info'),
                          can_view_price=current_user.has_permission('items', 'view_price'))
 
+
+
+_CSV_COLUMNS = {   # column key: (header, needs view_info, needs view_price)
+    'type_model': ('Type/Model', True, False), 'sku': ('SKU', True, False),
+    'category': ('Category', True, False), 'tags': ('Tags', True, False),
+    'footprint': ('Footprint', True, False), 'quantity': ('Overall Qty', False, False),
+    'available_quantity': ('Available Qty', False, False), 'price_per_unit': ('Price/Unit', False, True),
+    'total_price': ('Total Price', False, True), 'location': ('Location', True, False),
+    'uuid': ('UUID', False, False), 'status': ('Status', False, False),
+}
+
+
+def _csv_text(value):
+    """Cell text that a spreadsheet will not run as a formula."""
+    text = '' if value is None else str(value)
+    return "'" + text if text[:1] in ('=', '+', '-', '@', '\t', '\r') else text
+
+
+def _csv_cell(item, st, col, decimals):
+    if col == 'type_model':
+        return _csv_text(item.info)
+    if col == 'sku':
+        return _csv_text(item.sku)
+    if col == 'category':
+        return _csv_text(item.category.name if item.category else '')
+    if col == 'tags':
+        return _csv_text(', '.join(t.name for t in item.tags))
+    if col == 'footprint':
+        return _csv_text(item.footprint.name if item.footprint else '')
+    if col == 'quantity':
+        return st.overall_quantity
+    if col == 'available_quantity':
+        return st.available_quantity
+    if col == 'price_per_unit':
+        return f'{st.average_price:.{decimals}f}' if st.average_price else ''
+    if col == 'total_price':
+        return f'{st.total_price:.{decimals}f}' if st.total_price else ''
+    if col == 'location':
+        location = item.get_full_location()
+        return '' if location == 'Not specified' else _csv_text(location)
+    if col == 'uuid':
+        return _csv_text(item.uuid)
+    return 'No Stock' if st.is_no_stock else 'Low Stock' if st.is_low_stock else 'OK'
+
+
+@item_bp.route('/items/export-csv')
+@login_required
+def items_export_csv():
+    """Items as a CSV file: the selected items, or every item matching the list's filters."""
+    if not current_user.has_permission('items', 'view'):
+        flash('You do not have permission to view items.', 'danger')
+        return redirect(url_for('index'))
+
+    can_view_info = current_user.has_permission('items', 'view_info')
+    can_view_price = current_user.has_permission('items', 'view_price')
+    selected = [int(i) for i in request.args.get('item_ids', '').split(',') if i.strip().isdigit()]
+    if selected:
+        items = Item.query.filter(Item.id.in_(selected)).order_by(Item.updated_at.desc()).all()
+    else:
+        filters, _, _, _ = _list_filter_context()
+        items = find_items(filters).all()
+
+    columns = [c for c in current_user.get_table_columns() if c in _CSV_COLUMNS
+               and (can_view_info or not _CSV_COLUMNS[c][1]) and (can_view_price or not _CSV_COLUMNS[c][2])]
+    decimals = int(Setting.get('currency_decimal_places', '2'))
+    stock = stock_for_items(items)
+
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(['Name'] + [_CSV_COLUMNS[c][0] for c in columns])
+    for item in items:
+        writer.writerow([_csv_text(item.name)] + [_csv_cell(item, stock[item.id], c, decimals) for c in columns])
+
+    log_audit(current_user.id, 'export', 'item', None, f'Exported {len(items)} item(s) to CSV')
+    filename = f'items-{datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")}.csv'
+    return Response('\ufeff' + out.getvalue(), mimetype='text/csv; charset=utf-8',
+                    headers={'Content-Disposition': f'attachment; filename={filename}'})
 
 
 @item_bp.route('/item/<string:uuid>/print')
