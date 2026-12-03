@@ -59,3 +59,23 @@ def test_export_hides_columns_the_user_may_not_view(app, make_user, login, make_
 def test_export_requires_login(app):
     response = app.test_client().get('/items/export-csv')
     assert response.status_code == 302
+
+
+def test_items_list_shows_delete_button_by_role(app, admin_client, make_user, login, make_item):
+    item = make_item('Diode')
+    uuid = _uuid(app, item)
+    assert f'/item/{uuid}/delete' in admin_client.get('/items').get_data(as_text=True)
+    with app.app_context():
+        role = Role.query.filter_by(name='Viewer').one()
+        perms = role.get_permissions()
+        perms.setdefault('items', {}).update(view=True, delete=False)
+        role.set_permissions(perms)
+        db.session.commit()
+    make_user('nodelete', role='Viewer')
+    assert f'/item/{uuid}/delete' not in login('nodelete').get('/items').get_data(as_text=True)
+
+
+def _uuid(app, item_id):
+    from models import Item
+    with app.app_context():
+        return db.session.get(Item, item_id).uuid
