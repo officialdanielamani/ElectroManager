@@ -10,7 +10,7 @@ from helpers import (is_safe_url, format_currency, is_safe_file_path, parse_item
                      dump_item_urls, ITEM_URLS_MAX_LENGTH)
 from utils import save_file, log_audit, admin_required, permission_required, item_permission_required, format_file_size, allowed_file, get_item_edit_permissions
 from item_search import (parse_item_filters, paginate_items, describe_filters,
-                         has_advanced_filters, magic_parameter_catalog, find_items)
+                         has_advanced_filters, magic_parameter_catalog)
 from item_stock import stock_for_items, stock_summary
 from uploads import item_rules, select_uploads, describe_rejections, remove_stored_file
 from qr_utils import get_item_data, render_template_to_svg, generate_single_sticker_pdf, generate_batch_stickers_pdf, generate_table_sticker_pdf
@@ -1588,7 +1588,7 @@ def _csv_cell(item, st, col, decimals):
 @item_bp.route('/items/export-csv')
 @login_required
 def items_export_csv():
-    """Items as a CSV file: the selected items, or every item matching the list's filters."""
+    """Items as a CSV file: the selected items, or the page of the list being viewed."""
     if not current_user.has_permission('items', 'view'):
         flash('You do not have permission to view items.', 'danger')
         return redirect(url_for('index'))
@@ -1599,8 +1599,12 @@ def items_export_csv():
     if selected:
         items = Item.query.filter(Item.id.in_(selected)).order_by(Item.updated_at.desc()).all()
     else:
+        page = max(request.args.get('page', 1, type=int), 1)
+        per_page = request.args.get('per_page', 25, type=int)
+        if per_page < 1 or per_page > 100:
+            per_page = 25
         filters, _, _, _ = _list_filter_context()
-        items = find_items(filters).all()
+        items = paginate_items(filters, page, per_page).items
 
     columns = [c for c in current_user.get_table_columns() if c in _CSV_COLUMNS
                and (can_view_info or not _CSV_COLUMNS[c][1]) and (can_view_price or not _CSV_COLUMNS[c][2])]

@@ -21,12 +21,15 @@ def test_export_selected_items(admin_client, make_item):
     assert 'A-1' in [cell for r in rows[1:] for cell in r]
 
 
-def test_export_without_selection_uses_every_page_of_the_filters(admin_client, make_item):
+def test_export_without_selection_is_the_current_page(admin_client, make_item):
     for n in range(30):
         make_item(f'Item {n:02d}')
     make_item('Resistor 10k')
-    everything = _rows(admin_client.get('/items/export-csv', query_string={'per_page': 5, 'page': 2}))
-    assert len(everything) == 1 + 31
+    assert len(_rows(admin_client.get('/items/export-csv', query_string={'per_page': 10}))) == 1 + 10
+    page2 = _rows(admin_client.get('/items/export-csv', query_string={'per_page': 10, 'page': 2}))
+    page1 = _rows(admin_client.get('/items/export-csv', query_string={'per_page': 10, 'page': 1}))
+    assert len(page2) == 1 + 10 and not {r[0] for r in page1[1:]} & {r[0] for r in page2[1:]}
+    assert len(_rows(admin_client.get('/items/export-csv', query_string={'per_page': 10, 'page': 4}))) == 1 + 1
     filtered = _rows(admin_client.get('/items/export-csv', query_string={'search': 'Resistor'}))
     assert [r[0] for r in filtered[1:]] == ['Resistor 10k']
 

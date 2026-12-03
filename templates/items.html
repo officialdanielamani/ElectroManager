@@ -713,7 +713,7 @@
 
                     <button class="btn btn-success btn-lg" onclick="exportItemsCsv()">
                         <i class="bi bi-filetype-csv"></i> Export CSV
-                        <small class="d-block" style="font-size: 0.8rem;">Download the selected items, or every item matching the filters if none are selected</small>
+                        <small class="d-block" style="font-size: 0.8rem;">Download the selected items, or the items on the current page if none are selected</small>
                     </button>
 
                     <button class="btn btn-info btn-lg" disabled>
@@ -1064,7 +1064,7 @@ function clearItemSelection() {
 function exportItemsCsv() {
     const url = new URL('{{ url_for('item.items_export_csv') }}', window.location.origin);
     new URL(window.location.href).searchParams.forEach((value, key) => {
-        if (key !== 'page' && key !== 'item_ids') url.searchParams.append(key, value);
+        if (key !== 'item_ids') url.searchParams.append(key, value);
     });
     const ids = selectedItemIds();
     if (ids.length) url.searchParams.set('item_ids', ids.join(','));
