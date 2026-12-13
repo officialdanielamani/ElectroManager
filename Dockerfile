@@ -2,24 +2,29 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install system dependencies for QR, barcode, and PDF generation
-RUN apt-get update && apt-get install -y \
-    sqlite3 \
-    libpango-1.0-0 \
-    libpango1.0-dev \
-    libpangoft2-1.0-0 \
-    libffi-dev \
-    libcairo2 \
-    libcairo2-dev \
-    fonts-dejavu \
-    fonts-liberation \
+# Runtime libraries only (WeasyPrint needs Pango; wheels cover the rest). The -dev
+# packages are deliberately not installed: they pull in compilers' headers, glib dev
+# files and a system Python that only add vulnerable packages to the image.
+# dist-upgrade picks up Debian security fixes released since the base image was built.
+RUN apt-get update \
+    && apt-get -y dist-upgrade \
+    && apt-get install -y --no-install-recommends \
+        sqlite3 \
+        libpango-1.0-0 \
+        libpangoft2-1.0-0 \
+        libcairo2 \
+        fonts-dejavu \
+        fonts-liberation \
+    && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements first (separate layer for better caching)
 COPY requirements.txt .
 
 # Install Python dependencies (cached unless requirements.txt changes)
-RUN pip install --no-cache-dir -r requirements.txt
+# Newer pip/setuptools/wheel than the base image ships
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel \
+    && pip install --no-cache-dir -r requirements.txt
 
 # Copy application files
 COPY . .
